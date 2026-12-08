@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { DEFAULT_CFG, parseMessage, buildMessage } from './calc.js';
+import { DEFAULT_CFG, migrateConfig, parseMessage, buildMessage } from './calc.js';
 
 const KEY = 'bill-cfg-v1';
 const PHONE_ERROR = 'Set the contact number in Settings.';
@@ -7,9 +7,8 @@ const load = () => {
   try {
     const saved = localStorage.getItem(KEY);
     if (saved === null) return { config: DEFAULT_CFG, feedback: { type: 'success', text: 'Default settings loaded.' } };
-    const config = JSON.parse(saved);
-    if (config && config.people && config.people.length === DEFAULT_CFG.people.length)
-      return { config, feedback: { type: 'success', text: 'Saved settings loaded.' } };
+    const config = migrateConfig(JSON.parse(saved));
+    if (config) return { config, feedback: { type: 'success', text: 'Saved settings loaded.' } };
     return { config: DEFAULT_CFG, feedback: { type: 'error', text: 'Saved settings were invalid. Default settings loaded.' } };
   } catch {
     return { config: DEFAULT_CFG, feedback: { type: 'error', text: 'Could not load saved settings. Default settings loaded.' } };
@@ -55,7 +54,8 @@ export default function App() {
     if (!msg.trim()) errs.push('Paste the message.');
     if (!ok(bills.old) || !ok(bills.new) || !ok(bills.water)) errs.push('Old meter bill, new meter bill and water bill are required numbers.');
     if (!cfg.phone.trim()) errs.push(PHONE_ERROR);
-    if (![cfg.fixedStd, cfg.taxRate, cfg.dueDay, ...cfg.people.flatMap((p) => [p.fixed, p.tax])].every(ok))
+    if (![cfg.fixedStd, cfg.taxRate, cfg.dueDay, cfg.oldBillProcessingFee, cfg.newBillProcessingFee,
+      ...cfg.people.flatMap((p) => [p.fixed, p.tax])].every(ok))
       errs.push('Every value in Settings must be a number.');
     let res = null;
     if (!errs.length) {
@@ -94,6 +94,8 @@ export default function App() {
           <div><label>Standard fixed charge *</label><input type="number" step="any" value={cfg.fixedStd} onChange={(e) => setCfg({ ...cfg, fixedStd: e.target.value })} /></div>
           <div><label>Tax per sq ft *</label><input type="number" step="any" value={cfg.taxRate} onChange={(e) => setCfg({ ...cfg, taxRate: e.target.value })} /></div>
           <div><label>Due day of month *</label><input type="number" value={cfg.dueDay} onChange={(e) => setCfg({ ...cfg, dueDay: e.target.value })} /></div>
+          <div><label>Old bill transaction processing fee *</label><input type="number" step="any" min="0" value={cfg.oldBillProcessingFee} onChange={(e) => setCfg({ ...cfg, oldBillProcessingFee: e.target.value })} /></div>
+          <div><label>New bill transaction processing fee *</label><input type="number" step="any" min="0" value={cfg.newBillProcessingFee} onChange={(e) => setCfg({ ...cfg, newBillProcessingFee: e.target.value })} /></div>
         </div>
         <h3>Per person</h3>
         <div className="table-wrap">

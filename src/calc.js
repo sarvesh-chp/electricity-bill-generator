@@ -1,5 +1,6 @@
 export const DEFAULT_CFG = {
   phone: '', fixedStd: 203.05, taxRate: 0.716, dueDay: 10,
+  oldBillProcessingFee: 5, newBillProcessingFee: 5,
   people: [
     { key: 'rajkumar', hi: 'राजकुमार', fixed: 203.05, tax: 880 },
     { key: 'sanjay', hi: 'संजय', fixed: 203.05, tax: 701 },
@@ -11,6 +12,18 @@ export const DEFAULT_CFG = {
     { key: 'mahendra', hi: 'महेंद्र', fixed: 203.05, tax: 322 },
   ],
 };
+
+export function migrateConfig(config) {
+  if (!config || !Array.isArray(config.people) || config.people.length !== DEFAULT_CFG.people.length) return null;
+  return {
+    ...DEFAULT_CFG,
+    ...config,
+    people: config.people,
+    oldBillProcessingFee: config.oldBillProcessingFee ?? DEFAULT_CFG.oldBillProcessingFee,
+    newBillProcessingFee: config.newBillProcessingFee ?? DEFAULT_CFG.newBillProcessingFee,
+  };
+}
+
 const ALIASES = { rajkumar: 'rajkumar', sanjay: 'sanjay', nakul: 'nakul', vikash: 'vikash', vikas: 'vikash',
   harshit: 'harshit', shyamsundar: 'shyamsundar', jitendar: 'jitendar', jitendra: 'jitendar',
   jitender: 'jitendar', mahendra: 'mahendra' };
@@ -66,13 +79,18 @@ export function buildMessage({ d, mo, y, old, neu }, cfg, bills) {
   });
   const nb = Math.round(bills.new), ob = Math.round(bills.old);
   const grand = rows.reduce((a, r) => a + r.total, 0);
-  const A = grand - nb;
+  const remainingDeposit = grand - nb;
+  const oldBillProcessingFee = Number(cfg.oldBillProcessingFee);
+  const newBillProcessingFee = Number(cfg.newBillProcessingFee);
+  const depositFirstPart = r2(remainingDeposit + oldBillProcessingFee);
+  const depositSecondPart = r2(nb + newBillProcessingFee);
+  const depositTotal = r2(depositFirstPart + depositSecondPart);
   const start = new Date(y, mo - 2, d + 1), end = new Date(y, mo - 1, d), due = new Date(y, mo, Number(cfg.dueDay));
   const std = money(Number(cfg.fixedStd));
   const L = [
     '👉🏻 बिजली,पानी एवं म्युनिसिपल टैक्स का हिसाब प्रति परिवार', '',
     `${MONTHS[mo - 1]} ${y}`, `  (${ds(start)} से ${ds(end)} तक) `, '',
-    'जमा करना है____', `₹ ${A} + ${nb}`, `~ ₹ ${grand}`, '',
+    'जमा करना है____', `₹ ${money(depositFirstPart)} + ${money(depositSecondPart)}`, `~ ₹ ${money(depositTotal)}`, '',
     `यूनिट consumed - ${oldU} & ${newU}  (पुराने मीटर और नए मीटर का )`,
     'बिजली खपत चार्ज ~', `     ₹ ${ob}`, `  + ₹ ${nb}`, ' ऑनलाइन चार्ज  के साथ', '',
     `@₹ ${oldRate.toFixed(2)}/यूनिट`, `@₹ ${newRate.toFixed(2)}/यूनिट`, '',
