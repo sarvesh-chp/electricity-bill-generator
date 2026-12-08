@@ -34,6 +34,37 @@ const ds = (d) => `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear(
 const money = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(2));
 const SEP = /^[-‐‑‒–—―\s]+$/;
 
+function allocateFee(fee, weights) {
+  if (!weights.length) return [];
+  const cents = Math.round(r2(fee) * 100);
+  const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
+  const actualWeights = totalWeight ? weights : weights.map(() => 1);
+  const actualTotalWeight = totalWeight || actualWeights.length;
+  const shares = actualWeights.map((weight) => Math.floor(cents * weight / actualTotalWeight));
+  const remainders = actualWeights
+    .map((weight, index) => ({
+      index,
+      remainder: cents * weight / actualTotalWeight - shares[index],
+    }))
+    .sort((a, b) => b.remainder - a.remainder || a.index - b.index);
+  const remainingCents = cents - shares.reduce((sum, share) => sum + share, 0);
+  for (let i = 0; i < remainingCents; i++) shares[remainders[i].index]++;
+  return shares.map((share) => share / 100);
+}
+
+function roundMemberTotals(baseTotals, feeShares) {
+  const target = baseTotals.reduce((sum, total) => sum + total, 0)
+    + Math.round(r2(feeShares.reduce((sum, share) => sum + share, 0)));
+  const totals = baseTotals.map((total, index) => total + feeShares[index]);
+  const roundedTotals = totals.map(Math.floor);
+  const remainder = totals
+    .map((total, index) => ({ index, fraction: total - roundedTotals[index] }))
+    .sort((a, b) => b.fraction - a.fraction || a.index - b.index);
+  const remaining = target - roundedTotals.reduce((sum, total) => sum + total, 0);
+  for (let i = 0; i < remaining; i++) roundedTotals[remainder[i].index]++;
+  return roundedTotals;
+}
+
 export function parseMessage(text) {
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const m = lines[0] && lines[0].match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
@@ -68,29 +99,40 @@ export function buildMessage({ d, mo, y, old, neu }, cfg, bills) {
   if (missing.length) throw new Error(`Missing in message: ${missing.join(', ')}`);
   const sum = (o) => Object.values(o).reduce((a, b) => a + b, 0);
   const oldU = sum(old), newU = sum(neu);
-  const oldRate = oldU ? r2(bills.old / oldU) : 0;
-  const newRate = newU ? r2(bills.new / newU) : 0;
-  const rows = cfg.people.map((p) => {
+  const oldBillProcessingFee = r2(Number(cfg.oldBillProcessingFee));
+  const newBillProcessingFee = r2(Number(cfg.newBillProcessingFee));
+  const oldFeeShares = allocateFee(oldBillProcessingFee, cfg.people.map((p) => old[p.key] || 0));
+  const newFeeShares = allocateFee(newBillProcessingFee, cfg.people.map((p) => neu[p.key] || 0));
+  const baseOldRate = oldU ? r2(bills.old / oldU) : 0;
+  const baseNewRate = newU ? r2(bills.new / newU) : 0;
+  const oldRate = oldU ? r2((bills.old + oldBillProcessingFee) / oldU) : 0;
+  const newRate = newU ? r2((bills.new + newBillProcessingFee) / newU) : 0;
+  const baseRows = cfg.people.map((p, index) => {
     const hasOld = p.key in old, hasNew = p.key in neu;
     const o = old[p.key] || 0, n = neu[p.key] || 0;
-    const oa = r2(o * oldRate), na = r2(n * newRate);
+    const baseOa = r2(o * baseOldRate), baseNa = r2(n * baseNewRate);
+    const oldFeeShare = oldFeeShares[index], newFeeShare = newFeeShares[index];
+    const oa = r2(baseOa + oldFeeShare);
+    const na = r2(baseNa + newFeeShare);
     const fixed = Number(p.fixed), tax = Number(p.tax);
-    return { p, hasOld, hasNew, o, n, oa, na, fixed, tax, total: Math.round(oa + na + fixed + tax) };
+    const baseTotal = Math.round(baseOa + baseNa + fixed + tax);
+    return { p, hasOld, hasNew, o, n, oa, na, fixed, tax, baseTotal };
   });
+  const roundedTotals = roundMemberTotals(
+    baseRows.map((row) => row.baseTotal),
+    oldFeeShares.map((share, index) => share + newFeeShares[index]),
+  );
+  const rows = baseRows.map(({ baseTotal, ...row }, index) => ({ ...row, total: roundedTotals[index] }));
   const nb = Math.round(bills.new), ob = Math.round(bills.old);
-  const grand = rows.reduce((a, r) => a + r.total, 0);
-  const remainingDeposit = grand - nb;
-  const oldBillProcessingFee = Number(cfg.oldBillProcessingFee);
-  const newBillProcessingFee = Number(cfg.newBillProcessingFee);
-  const depositFirstPart = r2(remainingDeposit + oldBillProcessingFee);
+  const grand = r2(rows.reduce((a, r) => a + r.total, 0));
   const depositSecondPart = r2(nb + newBillProcessingFee);
-  const depositTotal = r2(depositFirstPart + depositSecondPart);
+  const depositFirstPart = grand - depositSecondPart;
   const start = new Date(y, mo - 2, d + 1), end = new Date(y, mo - 1, d), due = new Date(y, mo, Number(cfg.dueDay));
   const std = money(Number(cfg.fixedStd));
   const L = [
     '👉🏻 बिजली,पानी एवं म्युनिसिपल टैक्स का हिसाब प्रति परिवार', '',
     `${MONTHS[mo - 1]} ${y}`, `  (${ds(start)} से ${ds(end)} तक) `, '',
-    'जमा करना है____', `₹ ${money(depositFirstPart)} + ${money(depositSecondPart)}`, `~ ₹ ${money(depositTotal)}`, '',
+    'जमा करना है____', `₹ ${money(depositFirstPart)} + ${money(depositSecondPart)}`, `~ ₹ ${grand}`, '',
     `यूनिट consumed - ${oldU} & ${newU}  (पुराने मीटर और नए मीटर का )`,
     'बिजली खपत चार्ज ~', `     ₹ ${ob}`, `  + ₹ ${nb}`, ' ऑनलाइन चार्ज  के साथ', '',
     `@₹ ${oldRate.toFixed(2)}/यूनिट`, `@₹ ${newRate.toFixed(2)}/यूनिट`, '',
@@ -102,7 +144,7 @@ export function buildMessage({ d, mo, y, old, neu }, cfg, bills) {
   for (const r of rows) {
     const units = r.hasOld && r.hasNew ? `${r.o} & ${r.n}` : `${r.hasOld ? r.o : r.n}`;
     const elec = [r.hasOld && `₹ ${money(r.oa)}`, r.hasNew && `₹ ${money(r.na)}`].filter(Boolean).join(' + ');
-    L.push(`${r.p.hi} (${units} यूनिट)`, elec, `+ ₹ ${money(r.fixed)} + ₹ ${money(r.tax)}`, `टोटल ~ ₹ ${r.total}/-`, '');
+    L.push(`${r.p.hi} (${units} यूनिट)`, elec, `+ ₹ ${money(r.fixed)} + ₹ ${money(r.tax)}`, `टोटल ~ ₹ ${money(r.total)}/-`, '');
   }
   L.push(`फाइनल अमाउंट देखकर कृप्या मेरे mobile No. ${cfg.phone.trim()} पर UPI से या नकद दिनांक`, `${ds(due)} तक जमा कर दे।☝🏼`);
   return { text: L.join('\n'), summary: `Old: ${oldU} units @ ₹${oldRate.toFixed(2)} | New: ${newU} units @ ₹${newRate.toFixed(2)}` };
